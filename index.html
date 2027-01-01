@@ -482,9 +482,26 @@
         <div class="builder-layout">
           <!-- LEFT COLUMN: BƯỚC 1 -->
           <div class="card form-stack">
-            <div style="border-bottom:1px solid var(--border);padding-bottom:10px;">
-              <span class="eyebrow">BƯỚC 1 • THIẾT LẬP HỌC VIÊN & CẤP ĐỘ</span>
-              <h2 class="sec-title">Hồ sơ & Mục tiêu Tập luyện</h2>
+            <div style="border-bottom:1px solid var(--border);padding-bottom:10px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+              <div>
+                <span class="eyebrow">BƯỚC 1 • THIẾT LẬP HỌC VIÊN & CẤP ĐỘ</span>
+                <h2 class="sec-title">Hồ sơ & Mục tiêu Tập luyện</h2>
+              </div>
+              <button type="button" class="btn btn-emerald-soft btn-sm" onclick="startNewClient()" title="Xóa liên kết hồ sơ cũ để tạo khách hàng mới">
+                ➕ Khách mới
+              </button>
+            </div>
+
+            <div id="editing-client-banner" class="hidden box-soft" style="background:var(--blue-soft);border-color:var(--blue-border);padding:8px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="font-size:11px;color:#1e3a8a;min-width:0;">
+                📂 Đang mở: <strong id="editing-client-label"></strong>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px;font-size:10px;" onclick="startNewClient()">Tạo mới</button>
+            </div>
+
+            <div>
+              <label class="field-label">Tên khách hàng / Tên giáo án *</label>
+              <input id="cfg-name" type="text" class="input" oninput="plan.clientName=this.value;updateHeaderInfo();renderClientEditStatus();" />
             </div>
 
             <div>
@@ -600,11 +617,12 @@
                 ⚡ Tạo Giáo Án Theo Yêu Cầu (5 Block)
               </button>
               <div class="grid-2">
-                <button type="button" class="btn btn-blue" onclick="saveClientPlan()">💾 Lưu Hồ Sơ Khách</button>
+                <button type="button" id="btn-save-client" class="btn btn-blue" onclick="saveClientPlan(false)">💾 Lưu Hồ Sơ Khách</button>
+                <button type="button" class="btn btn-emerald" onclick="saveClientPlan(true)">➕ Lưu Khách Mới</button>
                 <button type="button" class="btn btn-indigo" onclick="downloadOfflineMobileHTML()">📱 Tải File Offline (.HTML)</button>
                 <button type="button" class="btn btn-dark" onclick="openPrintView()">🖨️ In / Xuất PDF</button>
-                <button type="button" class="btn btn-emerald-soft" onclick="copyZaloText()">💬 Copy gửi Zalo</button>
               </div>
+              <button type="button" class="btn btn-emerald-soft" onclick="copyZaloText()">💬 Copy gửi Zalo</button>
             </div>
           </div>
 
@@ -751,6 +769,7 @@
               <p style="font-size:12px;color:var(--text-soft);margin-top:2px;">Lưu cục bộ trên thiết bị, nhân bản nhanh cho học viên mới hoặc xuất tệp Offline gửi qua Zalo.</p>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="btn btn-emerald btn-sm" onclick="startNewClient(true)">➕ Tạo Khách Hàng Mới</button>
               <button type="button" class="btn btn-outline btn-sm" onclick="exportAllDataJSON()">⬇️ Sao lưu toàn bộ (.JSON)</button>
               <label class="btn btn-blue-soft btn-sm" style="cursor:pointer;">
                 ⬆️ Khôi phục / Nhập File
@@ -1879,12 +1898,60 @@
 
     function saveDraft() { try { localStorage.setItem(STORE.DRAFT, JSON.stringify(plan)); } catch (e) {} }
     function saveExStorage() { try { localStorage.setItem(STORE.EX, JSON.stringify(exercisesDB)); } catch (e) {} updateBadges(); }
-    function saveCliStorage() { try { localStorage.setItem(STORE.CLI, JSON.stringify(savedClients)); } catch (e) {} updateBadges(); }
+    function saveCliStorage() {
+      try {
+        localStorage.setItem(STORE.CLI, JSON.stringify(savedClients));
+        updateBadges();
+        return true;
+      } catch (e) {
+        // Tự động dọn bộ nhớ đệm danh mục GIF/ảnh nếu localStorage sắp đầy rồi thử lưu lại
+        try {
+          localStorage.removeItem(STORE.FF);
+          localStorage.removeItem(STORE.FEDB);
+          localStorage.setItem(STORE.CLI, JSON.stringify(savedClients));
+          updateBadges();
+          return true;
+        } catch (err) {
+          console.error('Lỗi lưu localStorage:', err);
+          toast('Bộ nhớ trình duyệt đã đầy! Hãy bấm "Sao lưu toàn bộ (.JSON)" ở tab Khách Hàng.', '#e11d48');
+          updateBadges();
+          return false;
+        }
+      }
+    }
 
-    // ==================== 4. SCIENTIFIC 5-BLOCK ENGINE ====================
-    function calcExReps(ex) {
-      const s = parseInt(ex.sets) || 0, r = parseInt(ex.reps) || 0;
-      return ex.unit === 'giây' ? Math.round((s * r) / 2) : s * r;
+    function renderClientEditStatus() {
+      const banner = document.getElementById('editing-client-banner');
+      const label = document.getElementById('editing-client-label');
+      const btnSave = document.getElementById('btn-save-client');
+      if (!banner || !btnSave) return;
+      const existing = plan && plan.clientId ? savedClients.find(c => c.clientId === plan.clientId) : null;
+      if (existing) {
+        const currentName = (plan.clientName || '').trim().toLowerCase();
+        const savedName = (existing.clientName || '').trim().toLowerCase();
+        banner.classList.remove('hidden');
+        if (currentName && currentName !== savedName) {
+          label.textContent = `${existing.clientName} → Đổi tên sẽ lưu thành khách mới`;
+          btnSave.textContent = '💾 Lưu Thành Khách Mới';
+        } else {
+          label.textContent = existing.clientName;
+          btnSave.textContent = '💾 Cập Nhật Hồ Sơ';
+        }
+      } else {
+        banner.classList.add('hidden');
+        btnSave.textContent = '💾 Lưu Hồ Sơ Khách';
+      }
+    }
+
+    function startNewClient(goBuilder = false) {
+      plan.clientId = null;
+      plan.clientName = '';
+      (plan.sessions || []).forEach(s => s.done = false);
+      if (goBuilder) switchTab('builder');
+      else renderBuilder();
+      const inp = document.getElementById('cfg-name');
+      if (inp) { inp.value = ''; inp.focus(); }
+      toast('Đã chuyển sang chế độ tạo Khách hàng mới!', '#059669');
     }
     function calcSessReps(sess) {
       let t = 0;
@@ -2228,6 +2295,7 @@
       document.getElementById('no-posture-note').classList.toggle('hidden', pCount > 0);
 
       updateHeaderInfo();
+      renderClientEditStatus();
       if (activeSessIdx >= plan.sessions.length) activeSessIdx = 0;
 
       const targetReps = parseInt(plan.minReps) || 200;
@@ -2698,20 +2766,41 @@
     }
 
     // ==================== 8. CLIENTS TAB (TAB 3) ====================
-    function saveClientPlan() {
+    function saveClientPlan(forceNew = false) {
       const name = (plan.clientName || '').trim();
       if (!name) return toast('Vui lòng nhập tên khách hàng!', '#e11d48');
+
+      const existingIdx = plan.clientId ? savedClients.findIndex(c => c.clientId === plan.clientId) : -1;
+      const existing = existingIdx >= 0 ? savedClients[existingIdx] : null;
+      const nameChanged = existing && (existing.clientName || '').trim().toLowerCase() !== name.toLowerCase();
+
       const copy = JSON.parse(JSON.stringify(plan));
+      copy.clientName = name;
       copy.updatedAt = Date.now();
-      if (!copy.clientId) {
-        copy.clientId = 'cli_' + Date.now();
+
+      // Tạo hồ sơ MỚI nếu: bấm "Lưu Khách Mới", chưa có mã ID, không tìm thấy ID cũ, hoặc đã đổi sang tên khách khác
+      let isNewRecord = false;
+      if (forceNew || !existing || nameChanged) {
+        copy.clientId = 'cli_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
         plan.clientId = copy.clientId;
         savedClients.unshift(copy);
+        isNewRecord = true;
       } else {
-        const idx = savedClients.findIndex(c => c.clientId === copy.clientId);
-        if (idx >= 0) savedClients[idx] = copy; else savedClients.unshift(copy);
+        savedClients[existingIdx] = copy;
       }
-      saveCliStorage(); toast(`Đã lưu hồ sơ "${name}"!`, '#2563eb');
+
+      const ok = saveCliStorage();
+      saveDraft();
+      renderClientEditStatus();
+      if (!document.getElementById('tab-clients').classList.contains('hidden')) renderClients();
+      if (ok) {
+        toast(
+          isNewRecord
+            ? `Đã lưu hồ sơ MỚI "${name}" (Tổng: ${savedClients.length} khách)!`
+            : `Đã cập nhật hồ sơ "${name}"!`,
+          isNewRecord ? '#059669' : '#2563eb'
+        );
+      }
     }
 
     function renderClients() {
