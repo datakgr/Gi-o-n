@@ -504,11 +504,6 @@
               <input id="cfg-name" type="text" class="input" oninput="plan.clientName=this.value;updateHeaderInfo();renderClientEditStatus();" />
             </div>
 
-            <div>
-              <label class="field-label">Tên khách hàng / Tên giáo án *</label>
-              <input id="cfg-name" type="text" class="input" oninput="plan.clientName=this.value;updateHeaderInfo();" />
-            </div>
-
             <div class="grid-3">
               <div>
                 <label class="field-label">Độ tuổi *</label>
@@ -1953,6 +1948,11 @@
       if (inp) { inp.value = ''; inp.focus(); }
       toast('Đã chuyển sang chế độ tạo Khách hàng mới!', '#059669');
     }
+
+    // ==================== 4. SCIENTIFIC 5-BLOCK ENGINE ====================
+    function calcExReps(it) {
+      return (parseInt(it.sets) || 0) * (parseInt(it.reps) || 0);
+    }
     function calcSessReps(sess) {
       let t = 0;
       [1,2,3,4,5].forEach(b => (sess.blocks[b] || []).forEach(it => t += calcExReps(it)));
@@ -2838,312 +2838,526 @@
         </div>`;
       }).join('');
     }
-    function openClientToEdit(cid) { const c = savedClients.find(x => x.clientId === cid); if (!c) return; plan = JSON.parse(JSON.stringify(c)); activeSessIdx = 0; switchTab('builder'); }
+
+    function openClientToEdit(cid) {
+      const c = savedClients.find(x => x.clientId === cid);
+      if (!c) return;
+      plan = JSON.parse(JSON.stringify(c));
+      activeSessIdx = 0;
+      switchTab('builder');
+      toast(`Đã mở hồ sơ "${c.clientName}" để chỉnh sửa!`, '#2563eb');
+    }
+
     function dupClient(cid) {
-      const c = savedClients.find(x => x.clientId === cid); if (!c) return;
-      const cp = JSON.parse(JSON.stringify(c));
-      cp.clientId = 'cli_' + Date.now(); cp.clientName = c.clientName + ' (Bản sao)'; cp.updatedAt = Date.now();
-      (cp.sessions || []).forEach(s => s.done = false);
-      savedClients.unshift(cp); saveCliStorage(); renderClients(); toast('Đã nhân bản giáo án cho khách mới!', '#059669');
+      const c = savedClients.find(x => x.clientId === cid);
+      if (!c) return;
+      plan = JSON.parse(JSON.stringify(c));
+      plan.clientId = null;
+      plan.clientName = c.clientName + ' (Bản sao)';
+      (plan.sessions || []).forEach(s => s.done = false);
+      activeSessIdx = 0;
+      switchTab('builder');
+      toast('Đã nhân bản giáo án — hãy đổi tên khách mới rồi bấm Lưu!', '#059669');
     }
-    function delClient(cid) { savedClients = savedClients.filter(x => x.clientId !== cid); saveCliStorage(); renderClients(); }
-    function downloadOfflineForClient(cid) { const c = savedClients.find(x => x.clientId === cid); if (c) downloadOfflineMobileHTML(c); }
+
+    function delClient(cid) {
+      savedClients = savedClients.filter(x => x.clientId !== cid);
+      if (plan && plan.clientId === cid) {
+        plan.clientId = null;
+        saveDraft();
+        renderClientEditStatus();
+      }
+      saveCliStorage();
+      renderClients();
+      toast('Đã xóa hồ sơ khách hàng!', '#e11d48');
+    }
+
     function exportAllDataJSON() {
-      dlFile(JSON.stringify({ version: 'v8', clients: savedClients, exercises: exercisesDB }, null, 2), `CoachPlan_Backup_${new Date().toISOString().slice(0,10)}.json`, 'application/json');
-      toast('Đã tải tệp sao lưu toàn bộ dữ liệu!', '#059669');
-    }
-    // ==================== 9. OFFLINE STANDALONE HTML EXPORT (FITFOCUS GIF + BASE64 OFFLINE FALLBACK) ====================
-    async function compressImageToBase64(url) {
-      try {
-        const res = await fetch(url, { mode: 'cors' });
-        if (!res.ok) return null;
-        const blob = await res.blob();
-        const bmp = await createImageBitmap(blob);
-        const maxW = 240;
-        const scale = Math.min(1, maxW / bmp.width);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(bmp.width * scale);
-        canvas.height = Math.round(bmp.height * scale);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/jpeg', 0.65);
-      } catch (e) {
-        return null;
-      }
-    }
-
-    function buildOfflineHTML(target, b64Map = {}) {
-      const ag = getAgeProfile(target.age);
-      const lv = LEVEL_META[target.level] || LEVEL_META.basic;
-      const goalsTxt = (target.goals || []).map(g => ISSUE_LABELS[g] || g).join(' • ');
-      const planJson = JSON.stringify(target).replace(/</g, '\\u003c');
-      const svgMap = {};
-      ['jump','neck','squat','hang','stretch','core','pull','push'].forEach(k => svgMap[k] = getSvg(k));
-      const svgJson = JSON.stringify(svgMap).replace(/</g, '\\u003c');
-      const b64Json = JSON.stringify(b64Map).replace(/</g, '\\u003c');
-
-      const T_STYLE_C = '<' + '/style>';
-      const T_SCRIPT_O = '<' + 'script>';
-      const T_SCRIPT_C = '<' + '/script>';
-      const T_BODY_C = '<' + '/body>';
-      const T_HTML_C = '<' + '/html>';
-
-      const lines = [
-        '<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8" />',
-        '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />',
-        `<title>Giáo Án Offline — ${esc(target.clientName)}</title>`,
-        '<style>',
-        '*{box-sizing:border-box;margin:0;padding:0;}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;padding-bottom:82px;}',
-        '.hd{background:linear-gradient(135deg,#059669,#0d9488);color:#fff;padding:16px;position:sticky;top:0;z-index:20;}',
-        '.tabs{display:flex;gap:6px;overflow-x:auto;padding:10px 14px;background:#fff;border-bottom:1px solid #e2e8f0;position:sticky;top:76px;z-index:15;}',
-        '.tb{flex:0 0 auto;padding:7px 12px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;}',
-        '.tb.on{background:#ecfdf5;border-color:#059669;color:#065f46;}',
-        '.wrap{max-width:680px;margin:0 auto;padding:12px;}',
-        '.blk{background:#fff;border:1px solid #cbd5e1;border-radius:14px;overflow:hidden;margin-bottom:12px;}',
-        '.bh{padding:9px 12px;font-size:12px;font-weight:800;background:#f1f5f9;border-bottom:1px solid #e2e8f0;}',
-        '.ex{padding:10px 12px;border-bottom:1px solid #f1f5f9;display:flex;gap:10px;align-items:flex-start;}',
-        '.ex.done{background:#f0fdf4;opacity:0.78;}',
-        '.med{width:88px;height:70px;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0;flex-shrink:0;background:#fff;position:relative;}',
-        '.med svg,.med img{width:100%;height:100%;object-fit:contain;display:block;}',
-        '.a2f{position:relative;width:100%;height:100%;}.a2f img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;}',
-        '.a2f .f2{opacity:0;animation:swp 2.2s steps(1,end) infinite;}@keyframes swp{0%,49.9%{opacity:0;}50%,100%{opacity:1;}}',
-        '.chk{width:30px;height:30px;border-radius:9px;border:2px solid #cbd5e1;background:#fff;color:#059669;font-weight:800;cursor:pointer;flex-shrink:0;}',
-        '.chk.on{background:#059669;border-color:#059669;color:#fff;}',
-        '.tbar{position:fixed;bottom:0;left:0;right:0;background:#0f172a;color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;z-index:30;}',
-        '.tbtn{padding:6px 10px;border-radius:8px;border:none;background:#1e293b;color:#fff;font-size:12px;font-weight:700;cursor:pointer;margin-left:4px;}',
-        T_STYLE_C + '</head><body>',
-        `<div class="hd"><div style="font-size:10px;font-weight:800;opacity:0.9;">⚡ GIÁO ÁN OFFLINE • GIF FITFOCUS + DỰ PHÒNG KHÔNG CẦN MẠNG</div><h1 style="font-size:18px;font-weight:800;margin:3px 0;">${esc(target.clientName)}</h1><div style="font-size:12px;opacity:0.9;">${target.age}t (${ag.label}) • ${lv.label} • ${esc(goalsTxt)}</div></div>`,
-        '<div id="tabs" class="tabs"></div><div id="area" class="wrap"></div>',
-        '<div style="text-align:center;font-size:11px;color:#64748b;padding:8px 12px;">GIF minh họa via <a href="https://www.ffocus.me" target="_blank" style="color:#059669;font-weight:700;">FitFocus</a></div>',
-        '<div class="tbar"><div><div style="font-size:10px;color:#94a3b8;">⏱️ NGHỈ GIỮA HIỆP</div><div id="tm" style="font-size:18px;font-weight:800;color:#34d399;">00:00</div></div><div><button class="tbtn" onclick="goT(45)">45s</button><button class="tbtn" onclick="goT(60)">60s</button><button class="tbtn" onclick="goT(90)">90s</button><button class="tbtn" style="background:#e11d48;" onclick="stT()">Dừng</button></div></div>',
-        `<script id="coachplan-embedded-data" data-coachplan-backup="true" type="application/json">${planJson}${T_SCRIPT_C}`,
-        T_SCRIPT_O,
-        `const P=JSON.parse(document.getElementById('coachplan-embedded-data').textContent);const SV=${svgJson};const B64=${b64Json};`,
-        `const BN={1:'BLOCK 1 — KHỞI ĐỘNG & GIẢI PHÓNG',2:'BLOCK 2 — CHỈNH TRỤC TƯ THẾ',3:'BLOCK 3 — BÙNG NỔ & CHIỀU CAO',4:'BLOCK 4 — KHÁNG LỰC & CÂN NẶNG',5:'BLOCK 5 — GIẢI NÉN & PHỤC HỒI'};`,
-        `const SK='cp_off_'+(P.clientName||'p').replace(/\\s+/g,'_');let D={};try{D=JSON.parse(localStorage.getItem(SK)||'{}');}catch(e){}let ci=0,iv=null,rm=0;`,
-        `function getMed(it){const sv=SV[it.svgType]||SV.stretch;const fb=(B64[it.id]&&B64[it.id].length)?('<div class="a2f"><img src="'+B64[it.id][0]+'"/><img class="f2" src="'+(B64[it.id][1]||B64[it.id][0])+'"/></div>'):sv;const g=it.gifUrl||it.fitfocusGif||'';if(g)return '<img src="'+g+'" onerror="this.style.display=\\'none\\';this.nextElementSibling.style.display=\\'block\\';"/><div style="display:none;width:100%;height:100%">'+fb+'</div>';return fb;}`,
-        `function ren(){document.getElementById('tabs').innerHTML=P.sessions.map((s,i)=>'<button class="tb '+(i===ci?'on':'')+'" onclick="ci='+i+';ren()">Buổi '+(i+1)+'</button>').join('');`,
-        `const s=P.sessions[ci];let h='<div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px;margin-bottom:12px;"><div style="font-size:15px;font-weight:800;">'+s.title+'</div></div>';`,
-        `[1,2,3,4,5].forEach(b=>{const a=s.blocks[b]||[];if(!a.length)return;h+='<div class="blk"><div class="bh">'+BN[b]+'</div>';`,
-        `a.forEach((it,i)=>{const k=ci+'_'+b+'_'+i,dn=!!D[k];`,
-        `h+='<div class="ex '+(dn?'done':'')+'"><div class="med">'+getMed(it)+'</div><div style="flex:1;min-width:0;"><div style="font-size:13px;font-weight:800;">'+(i+1)+'. '+it.name+'</div><div style="font-size:11px;color:#065f46;font-weight:700;margin:2px 0;">🎯 '+it.primaryMuscles+'</div><div style="margin:4px 0;"><span style="background:#0f172a;color:#fff;font-size:11px;font-weight:800;padding:3px 8px;border-radius:6px;">'+it.sets+' × '+it.reps+' '+it.unit+'</span> <button style="background:#eff6ff;color:#1e40af;border:none;font-size:11px;font-weight:700;padding:3px 7px;border-radius:6px;cursor:pointer;" onclick="goT('+(it.restSec||45)+')">⏱️ '+(it.restSec||45)+'s</button></div><div style="font-size:11px;color:#475569;">💡 '+(it.note||it.cue||'')+'</div></div><button class="chk '+(dn?'on':'')+'" onclick="tg(\\''+k+'\\')">'+(dn?'✓':'')+'</button></div>';});h+='</div>';});document.getElementById('area').innerHTML=h;}`,
-        `function tg(k){D[k]=!D[k];try{localStorage.setItem(SK,JSON.stringify(D));}catch(e){}ren();}`,
-        `function goT(sec){stT();rm=sec;upT();iv=setInterval(()=>{rm--;upT();if(rm<=0)stT();},1000);}`,
-        `function stT(){if(iv){clearInterval(iv);iv=null;}rm=0;upT();}`,
-        `function upT(){const m=String(Math.floor(rm/60)).padStart(2,'0'),s=String(rm%60).padStart(2,'0');document.getElementById('tm').textContent=m+':'+s;}`,
-        `ren();`,
-        T_SCRIPT_C + T_BODY_C + T_HTML_C
-      ];
-      return lines.join('\n');
-    }
-
-    function downloadOfflineMobileHTML(targetPlan = null) {
-      pendingOfflinePlan = targetPlan || plan;
-      document.getElementById('exp-progress-wrap').classList.add('hidden');
-      document.getElementById('btn-run-offline-exp').disabled = false;
-      openModal('offline-export-modal');
-    }
-
-    async function executeOfflineExport() {
-      const t = pendingOfflinePlan || plan;
-      const embedB64 = document.getElementById('exp-embed-b64').checked;
-      const b64Map = {};
-
-      if (embedB64) {
-        const uniqueEx = new Map();
-        (t.sessions || []).forEach(s => [1,2,3,4,5].forEach(b => (s.blocks[b] || []).forEach(it => {
-          if (it.fedbImages && it.fedbImages.length && !uniqueEx.has(it.id)) uniqueEx.set(it.id, it.fedbImages);
-        })));
-        const entries = Array.from(uniqueEx.entries());
-        if (entries.length) {
-          const wrap = document.getElementById('exp-progress-wrap');
-          const txt = document.getElementById('exp-progress-text');
-          const bar = document.getElementById('exp-progress-bar');
-          const btn = document.getElementById('btn-run-offline-exp');
-          wrap.classList.remove('hidden');
-          btn.disabled = true;
-
-          for (let i = 0; i < entries.length; i++) {
-            const [id, urls] = entries[i];
-            txt.textContent = `Đang nén ảnh thật vào file Offline (${i + 1}/${entries.length} bài)...`;
-            bar.style.width = Math.round(((i + 1) / entries.length) * 100) + '%';
-            const d1 = await compressImageToBase64(urls[0]);
-            const d2 = urls[1] ? await compressImageToBase64(urls[1]) : null;
-            if (d1) b64Map[id] = d2 ? [d1, d2] : [d1];
-          }
-          btn.disabled = false;
-        }
-      }
-
-      const safeName = (t.clientName || 'HocVien').replace(/[^a-zA-Z0-9\u00C0-\u1EF9]+/g, '_').replace(/^_|_$/g, '');
-      dlFile(buildOfflineHTML(t, b64Map), `GiaoAn_${safeName}.html`, 'text/html;charset=utf-8;');
-      closeModal('offline-export-modal');
-      toast(`Đã tải file Offline "GiaoAn_${safeName}.html" (${Object.keys(b64Map).length} bài nhúng ảnh thật)!`, '#4f46e5');
+      const payload = {
+        app: 'CoachPlan Pro v9',
+        exportedAt: new Date().toISOString(),
+        savedClients,
+        exercisesDB,
+        currentPlan: plan
+      };
+      dlFile(
+        JSON.stringify(payload, null, 2),
+        `CoachPlan_Backup_${new Date().toISOString().slice(0, 10)}.json`,
+        'application/json;charset=utf-8'
+      );
+      toast(`Đã sao lưu ${savedClients.length} khách hàng & ${exercisesDB.length} bài tập!`, '#059669');
     }
 
     function importClientPlanFile(ev) {
-      const f = ev.target.files[0]; if (!f) return;
+      const f = ev.target.files[0];
+      if (!f) return;
       const r = new FileReader();
       r.onload = (e) => {
         try {
-          const txt = e.target.result;
-          if (f.name.endsWith('.json')) {
-            const d = JSON.parse(txt);
-            if (d.clients && Array.isArray(d.clients)) {
-              savedClients = d.clients;
-              if (Array.isArray(d.exercises)) exercisesDB = d.exercises;
-              saveCliStorage(); saveExStorage(); renderClients();
-              toast(`Đã khôi phục ${savedClients.length} hồ sơ khách hàng!`, '#059669');
-            } else if (Array.isArray(d)) {
-              savedClients = d; saveCliStorage(); renderClients();
-              toast(`Đã nhập ${savedClients.length} hồ sơ khách hàng!`, '#059669');
-            } else if (d.sessions) {
-              plan = d; activeSessIdx = 0; switchTab('builder');
-              toast(`Đã mở giáo án "${plan.clientName}"!`, '#059669');
-            }
+          const text = String(e.target.result || '');
+          let data = null;
+
+          if (/\.html?$/i.test(f.name)) {
+            const match = text.match(/<script[^>]*id=["']coachplan-data["'][^>]*>([\s\S]*?)<\/script>/i);
+            if (!match) throw new Error('Không tìm thấy dữ liệu giáo án trong tệp HTML.');
+            data = JSON.parse(match[1].trim());
           } else {
-            const doc = new DOMParser().parseFromString(txt, 'text/html');
-            const el = doc.querySelector('script[data-coachplan-backup="true"]');
-            if (!el) throw new Error();
-            plan = JSON.parse(el.textContent);
-            activeSessIdx = 0; switchTab('builder');
-            toast(`Đã mở lại giáo án Offline "${plan.clientName}"!`, '#059669');
+            data = JSON.parse(text);
           }
-        } catch { toast('Không đọc được dữ liệu giáo án từ tệp này!', '#e11d48'); }
+
+          const freshMap = Object.fromEntries(buildDefaultDB().map(x => [x.id, x]));
+
+          // Case 1: Full backup JSON containing savedClients and/or exercisesDB
+          if (data && (Array.isArray(data.savedClients) || Array.isArray(data.exercisesDB))) {
+            let cliAdded = 0;
+            if (Array.isArray(data.exercisesDB) && data.exercisesDB.length) {
+              exercisesDB = data.exercisesDB;
+              applyFitFocusMatchesToAll(false);
+              saveExStorage();
+            }
+            if (Array.isArray(data.savedClients)) {
+              const existingIds = new Set(savedClients.map(c => c.clientId));
+              data.savedClients.forEach(c => {
+                if (!c || !Array.isArray(c.sessions)) return;
+                repairPlanEncoding(c, freshMap);
+                if (!c.clientId || existingIds.has(c.clientId)) {
+                  c.clientId = 'cli_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+                }
+                existingIds.add(c.clientId);
+                savedClients.unshift(c);
+                cliAdded++;
+              });
+              saveCliStorage();
+            }
+            if (data.currentPlan && Array.isArray(data.currentPlan.sessions)) {
+              repairPlanEncoding(data.currentPlan, freshMap);
+              plan = data.currentPlan;
+              activeSessIdx = 0;
+              saveDraft();
+            }
+            renderBuilder();
+            if (!document.getElementById('tab-clients').classList.contains('hidden')) renderClients();
+            toast(`Đã khôi phục thành công (${cliAdded} hồ sơ khách hàng)!`, '#059669');
+            return;
+          }
+
+          // Case 2: Single exported client plan (.HTML or .JSON)
+          if (data && Array.isArray(data.sessions) && data.sessions.length) {
+            repairPlanEncoding(data, freshMap);
+            plan = data;
+            activeSessIdx = 0;
+            saveDraft();
+            switchTab('builder');
+            toast(`Đã nạp giáo án "${plan.clientName || 'Khách hàng'}"!`, '#059669');
+            return;
+          }
+
+          throw new Error('Cấu trúc dữ liệu không đúng định dạng CoachPlan.');
+        } catch (err) {
+          console.error('Import error:', err);
+          toast('Không thể đọc tệp giáo án! Vui lòng chọn đúng tệp .HTML hoặc .JSON của CoachPlan.', '#e11d48');
+        }
       };
-      r.readAsText(f, 'UTF-8'); ev.target.value = '';
+      r.readAsText(f, 'UTF-8');
+      ev.target.value = '';
     }
 
-    // ==================== 10. PRINT PDF, ZALO & PWA ====================
+    // ==================== 9. OFFLINE MOBILE HTML EXPORT, PRINT & ZALO ====================
+    function downloadOfflineMobileHTML() {
+      pendingOfflinePlan = JSON.parse(JSON.stringify(plan));
+      openOfflineExportDialog();
+    }
+
+    function downloadOfflineForClient(cid) {
+      const c = savedClients.find(x => x.clientId === cid);
+      if (!c) return;
+      pendingOfflinePlan = JSON.parse(JSON.stringify(c));
+      openOfflineExportDialog();
+    }
+
+    function openOfflineExportDialog() {
+      document.getElementById('exp-progress-wrap').classList.add('hidden');
+      document.getElementById('exp-progress-bar').style.width = '0%';
+      const btn = document.getElementById('btn-run-offline-exp');
+      btn.disabled = false;
+      btn.textContent = '⬇️ Tạo & Tải File Offline';
+      openModal('offline-export-modal');
+    }
+
+    async function fetchCompressedBase64(url) {
+      if (!url) return '';
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(url, { mode: 'cors', signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) return '';
+        const blob = await res.blob();
+        return await new Promise((resolve) => {
+          const img = new Image();
+          const objUrl = URL.createObjectURL(blob);
+          img.onload = () => {
+            try {
+              const maxW = 220;
+              const scale = img.width > maxW ? (maxW / img.width) : 1;
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.max(1, Math.round(img.width * scale));
+              canvas.height = Math.max(1, Math.round(img.height * scale));
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              URL.revokeObjectURL(objUrl);
+              resolve(canvas.toDataURL('image/jpeg', 0.72));
+            } catch (e) {
+              URL.revokeObjectURL(objUrl);
+              resolve('');
+            }
+          };
+          img.onerror = () => { URL.revokeObjectURL(objUrl); resolve(''); };
+          img.src = objUrl;
+        });
+      } catch (e) {
+        return '';
+      }
+    }
+
+    async function executeOfflineExport() {
+      const targetPlan = pendingOfflinePlan || plan;
+      if (!targetPlan) return;
+      const embedB64 = document.getElementById('exp-embed-b64').checked;
+      const btn = document.getElementById('btn-run-offline-exp');
+      const progWrap = document.getElementById('exp-progress-wrap');
+      const progText = document.getElementById('exp-progress-text');
+      const progBar = document.getElementById('exp-progress-bar');
+
+      btn.disabled = true;
+      btn.textContent = '⏳ Đang đóng gói...';
+      const b64Map = {};
+
+      if (embedB64) {
+        const uniqueMap = new Map();
+        (targetPlan.sessions || []).forEach(s => {
+          [1, 2, 3, 4, 5].forEach(b => {
+            (s.blocks[b] || []).forEach(it => {
+              if (!uniqueMap.has(it.id)) uniqueMap.set(it.id, it);
+            });
+          });
+        });
+        const items = Array.from(uniqueMap.values());
+        progWrap.classList.remove('hidden');
+
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const pct = Math.round(((i + 1) / Math.max(1, items.length)) * 100);
+          progText.textContent = `Đang nén ảnh dự phòng Offline (${i + 1}/${items.length}): ${it.name}`;
+          progBar.style.width = pct + '%';
+
+          const srcUrl = (it.fedbImages && it.fedbImages[0]) || it.gifUrl || it.fitfocusGif || '';
+          if (srcUrl) {
+            const b64 = await fetchCompressedBase64(srcUrl);
+            if (b64) b64Map[it.id] = b64;
+          }
+        }
+      }
+
+      const htmlStr = buildOfflineHTML(targetPlan, b64Map);
+      const safeSlug = (targetPlan.clientName || 'KhachHang')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'KhachHang';
+
+      dlFile(htmlStr, `GiaoAn_${safeSlug}_Offline.html`, 'text/html;charset=utf-8');
+      closeModal('offline-export-modal');
+      toast(`Đã xuất tệp GiaoAn_${safeSlug}_Offline.html cho điện thoại!`, '#059669');
+    }
+
+    function buildOfflineHTML(targetPlan, b64Map) {
+      const ag = getAgeProfile(targetPlan.age);
+      const goalsText = (targetPlan.goals || []).map(g => ISSUE_LABELS[g] || g).join(' • ') || 'Tổng quát';
+      const svgDict = {
+        jump: getSvg('jump'), neck: getSvg('neck'), squat: getSvg('squat'), hang: getSvg('hang'),
+        stretch: getSvg('stretch'), core: getSvg('core'), pull: getSvg('pull'), push: getSvg('push')
+      };
+      const safeJson = JSON.stringify(targetPlan).replace(/<\//g, '<\\/');
+      const safeB64 = JSON.stringify(b64Map || {}).replace(/<\//g, '<\\/');
+      const safeSvg = JSON.stringify(svgDict).replace(/<\//g, '<\\/');
+      const safeBlocks = JSON.stringify(BLOCK_META).replace(/<\//g, '<\\/');
+      const storageKey = 'cp_mob_done_' + (targetPlan.clientId || slugifyFitFocus(targetPlan.clientName || 'plan'));
+
+      const out = [];
+      out.push('<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8" />');
+      out.push('<meta name="viewport" content="width=device-width, initial-scale=1.0" />');
+      out.push(`<title>Giáo Án: ${esc(targetPlan.clientName || 'Học viên')} — CoachPlan Pro</title>`);
+      out.push('<style>');
+      out.push('*{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;line-height:1.45;padding-bottom:40px}');
+      out.push('.top{background:linear-gradient(135deg,#059669,#0d9488);color:#fff;padding:18px 16px;border-bottom-left-radius:20px;border-bottom-right-radius:20px}');
+      out.push('.wrap{max-width:780px;margin:0 auto;padding:12px}');
+      out.push('.tabs{display:flex;gap:6px;overflow-x:auto;padding:8px 0 12px;-webkit-overflow-scrolling:touch}');
+      out.push('.tab{flex:0 0 auto;padding:8px 12px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;font-size:12px;font-weight:800;color:#334155;cursor:pointer}');
+      out.push('.tab.active{background:#059669;color:#fff;border-color:#059669}.tab.done{border-color:#10b981;background:#ecfdf5;color:#065f46}');
+      out.push('.card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.04)}');
+      out.push('.b-head{font-size:11px;font-weight:800;text-transform:uppercase;color:#065f46;background:#ecfdf5;padding:7px 10px;border-radius:9px;margin-bottom:8px}');
+      out.push('.ex{display:flex;gap:10px;padding:9px;border:1px solid #e2e8f0;border-radius:11px;margin-bottom:8px;background:#f8fafc;align-items:flex-start}');
+      out.push('.ex.checked{background:#f0fdf4;border-color:#86efac;opacity:.85}');
+      out.push('.thumb{width:92px;height:74px;border-radius:9px;overflow:hidden;border:1px solid #cbd5e1;background:#fff;flex-shrink:0;display:flex;align-items:center;justify-content:center}');
+      out.push('.thumb img,.thumb svg{width:100%;height:100%;object-fit:contain;display:block}');
+      out.push('.pill{display:inline-block;padding:2px 7px;border-radius:99px;font-size:10px;font-weight:800;margin-right:4px;margin-top:3px}');
+      out.push('.p-g{background:#dcfce7;color:#166534}.p-b{background:#dbeafe;color:#1e40af}.p-s{background:#e2e8f0;color:#334155}');
+      out.push('.chk-btn{margin-top:6px;padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;font-size:11px;font-weight:800;cursor:pointer}');
+      out.push('.chk-btn.on{background:#059669;color:#fff;border-color:#059669}');
+      out.push('</style></head><body>');
+      out.push('<div class="top"><div class="wrap" style="padding:0">');
+      out.push('<div style="font-size:11px;font-weight:800;opacity:.9">COACHPLAN PRO • GIÁO ÁN OFFLINE DI ĐỘNG</div>');
+      out.push(`<h1 style="font-size:20px;margin-top:3px">${esc(targetPlan.clientName || 'Học viên')}</h1>`);
+      out.push(`<div style="font-size:12px;margin-top:4px;opacity:.95">${targetPlan.age || 15} tuổi (${esc(ag.label)}) • ${targetPlan.sessionCount || 12} buổi • ${esc(goalsText)}</div>`);
+      out.push('</div></div>');
+      out.push('<div class="wrap"><div id="tabs" class="tabs"></div><div id="content"></div>');
+      out.push('<div style="text-align:center;font-size:11px;color:#64748b;margin-top:12px">Hoạt động 100% không cần mạng • GIF minh họa từ FitFocus (ffocus.me)</div></div>');
+      out.push(`<script type="application/json" id="coachplan-data">${safeJson}<` + '/script>');
+      out.push('<script>');
+      out.push(`const PLAN = JSON.parse(document.getElementById('coachplan-data').textContent);`);
+      out.push(`const B64 = ${safeB64};`);
+      out.push(`const SVGS = ${safeSvg};`);
+      out.push(`const BMETA = ${safeBlocks};`);
+      out.push(`const KEY = ${JSON.stringify(storageKey)};`);
+      out.push('let doneMap = {}; try { doneMap = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch(e) {}');
+      out.push('let cur = 0;');
+      out.push('function saveD(){ try { localStorage.setItem(KEY, JSON.stringify(doneMap)); } catch(e) {} }');
+      out.push('function escH(s){ return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }');
+      out.push('function toggleEx(sIdx, uid){ const k=sIdx+"_"+uid; doneMap[k]=!doneMap[k]; saveD(); render(); }');
+      out.push('function toggleSess(sIdx){ const k="sess_"+sIdx; doneMap[k]=!doneMap[k]; saveD(); render(); }');
+      out.push('function mediaHtml(it){ const svg = SVGS[it.svgType] || SVGS.stretch; const b64 = B64[it.id] || ""; const live = it.gifUrl || it.fitfocusGif || (it.fedbImages && it.fedbImages[0]) || "";');
+      out.push('  if (live) { const fb = b64 ? `<img src="${b64}" style="display:none" />` : `<div style="display:none;width:100%;height:100%">${svg}</div>`;');
+      out.push('    return `<img src="${escH(live)}" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'block\';" />${fb}`; }');
+      out.push('  if (b64) return `<img src="${b64}" />`; return svg; }');
+      out.push('function render(){');
+      out.push('  document.getElementById("tabs").innerHTML = PLAN.sessions.map((s,i)=>`<button class="tab ${i===cur?"active":""} ${doneMap["sess_"+i]?"done":""}" onclick="cur=${i};render()">Buổi ${i+1}${doneMap["sess_"+i]?" ✓":""}</button>`).join("");');
+      out.push('  const s = PLAN.sessions[cur]; if(!s) return;');
+      out.push('  let reps=0; [1,2,3,4,5].forEach(b=>(s.blocks[b]||[]).forEach(x=>reps+=(parseInt(x.sets)||0)*(parseInt(x.reps)||0)));');
+      out.push('  let html = `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><div><div style="font-size:15px;font-weight:800">${escH(s.title)}</div><div style="font-size:12px;color:#059669;font-weight:700;margin-top:2px">Tổng khối lượng: ${reps} reps</div></div><button class="chk-btn ${doneMap["sess_"+cur]?"on":""}" onclick="toggleSess(${cur})">${doneMap["sess_"+cur]?"✅ Đã hoàn thành buổi":"⬜ Đánh dấu xong buổi"}</button></div>`;');
+      out.push('  [1,2,3,4,5].forEach(b=>{ const arr = s.blocks[b]||[]; if(!arr.length) return;');
+      out.push('    html += `<div class="card"><div class="b-head">${escH(BMETA[b].title)}</div>`;');
+      out.push('    arr.forEach((it,idx)=>{ const ck = !!doneMap[cur+"_"+(it.uid||it.id+idx)];');
+      out.push('      html += `<div class="ex ${ck?"checked":""}"><div class="thumb">${mediaHtml(it)}</div><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:800">${idx+1}. ${escH(it.name)}</div><div><span class="pill p-b">${it.sets} hiệp × ${it.reps} ${escH(it.unit||"reps")}</span><span class="pill p-s">Nghỉ ${it.restSec||45}s</span><span class="pill p-g">🎯 ${escH(it.primaryMuscles)}</span></div><div style="font-size:11px;color:#475569;margin-top:4px">💡 ${escH(it.note||it.cue||"")}</div><button class="chk-btn ${ck?"on":""}" onclick="toggleEx(${cur},\'${escH(it.uid||it.id+idx)}\')">${ck?"✅ Đã tập xong":"⬜ Chưa tập"}</button></div></div>`;');
+      out.push('    }); html += "</div>"; });');
+      out.push('  document.getElementById("content").innerHTML = html; }');
+      out.push('render();');
+      out.push('<' + '/script><' + '/body><' + '/html>');
+      return out.join('');
+    }
+
     function openPrintView() {
       const ag = getAgeProfile(plan.age);
-      const lv = LEVEL_META[plan.level] || LEVEL_META.basic;
-      document.getElementById('print-sheet').innerHTML = `
-        <div style="border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px;">
-          <div>
-            <div style="font-size:11px;font-weight:800;color:#059669;text-transform:uppercase;">CoachPlan Pro v9 — Giáo Án Khoa Học 5 Block</div>
-            <h1 style="font-size:22px;font-weight:800;margin:4px 0;">${esc(plan.clientName)}</h1>
-            <div style="font-size:12px;color:#475569;">Độ tuổi: <strong>${plan.age}t (${ag.label})</strong> • Cấp độ: <strong>${lv.label}</strong> • Lộ trình: <strong>${plan.sessionCount} buổi</strong></div>
+      const goalsTxt = (plan.goals || []).map(g => ISSUE_LABELS[g] || g).join(' • ') || 'Tổng quát';
+      const sessionsHtml = (plan.sessions || []).map((s, idx) => {
+        const totReps = calcSessReps(s);
+        const rowsHtml = [1, 2, 3, 4, 5].map(b => (s.blocks[b] || []).map(it => `
+          <tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#475569;white-space:nowrap;">Block ${b}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">
+              <div style="font-weight:800;color:#0f172a;">${esc(it.name)}</div>
+              ${(it.note || it.cue) ? `<div style="font-size:11px;color:#475569;margin-top:2px;">💡 ${esc(it.note || it.cue)}</div>` : ''}
+            </td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#065f46;font-weight:700;">${esc(it.primaryMuscles)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:800;white-space:nowrap;">${it.sets} × ${it.reps} ${esc(it.unit || 'reps')}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:center;color:#475569;">${it.restSec || 45}s</td>
+          </tr>`).join('')).join('');
+
+        return `<div class="print-break-avoid" style="border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;margin-bottom:16px;">
+          <div style="background:#f1f5f9;padding:8px 12px;border-bottom:1px solid #cbd5e1;display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:13px;">${esc(s.title)}</strong>
+            <span style="font-size:12px;font-weight:800;color:#059669;">Tổng: ${totReps} reps • ${countSessEx(s)} bài</span>
           </div>
-          <div style="font-size:11px;color:#475569;">Mục tiêu: ${(plan.goals || []).map(g => ISSUE_LABELS[g] || g).join(' • ')}</div>
-        </div>
-        ${plan.sessions.map(s => `
-          <div class="print-break-avoid" style="border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;margin-bottom:16px;">
-            <div style="background:#f1f5f9;padding:8px 12px;border-bottom:1px solid #cbd5e1;display:flex;justify-content:space-between;font-size:13px;font-weight:800;">
-              <span>${esc(s.title)}</span><span style="color:#065f46;">${countSessEx(s)} bài • ${calcSessReps(s)} reps</span>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:left;">
+            <thead>
+              <tr style="background:#f8fafc;border-bottom:1px solid #cbd5e1;color:#475569;">
+                <th style="padding:6px 8px;">Block</th>
+                <th style="padding:6px 8px;">Bài tập & Lưu ý kỹ thuật</th>
+                <th style="padding:6px 8px;">Nhóm cơ chính</th>
+                <th style="padding:6px 8px;text-align:center;">Sets × Reps</th>
+                <th style="padding:6px 8px;text-align:center;">Nghỉ</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+      }).join('');
+
+      document.getElementById('print-sheet').innerHTML = `
+        <div style="border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px;">
+          <div>
+            <div style="font-size:11px;font-weight:800;color:#059669;text-transform:uppercase;letter-spacing:0.06em;">CoachPlan Pro v9 — Giáo Án Khoa Học 5 Block</div>
+            <h1 style="font-size:22px;font-weight:800;margin-top:4px;">${esc(plan.clientName || 'Giáo án tập luyện')}</h1>
+            <div style="font-size:12px;color:#475569;margin-top:4px;">
+              Độ tuổi: <strong>${plan.age} tuổi (${ag.label})</strong> • Trình độ: <strong>${LEVEL_META[plan.level]?.label || 'Trung cấp'}</strong> • Lộ trình: <strong>${plan.sessionCount} buổi</strong>
             </div>
-            <table style="width:100%;border-collapse:collapse;font-size:11px;">
-              <thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;text-align:left;">
-                <th style="padding:6px 8px;width:70px;">Block</th><th style="padding:6px 8px;">Bài tập & Lưu ý</th><th style="padding:6px 8px;">Nhóm cơ chính</th><th style="padding:6px 8px;text-align:center;">Sets × Reps</th><th style="padding:6px 8px;text-align:center;">Nghỉ</th>
-              </tr></thead>
-              <tbody>
-                ${[1,2,3,4,5].map(b => (s.blocks[b] || []).map(it => `
-                  <tr style="border-bottom:1px solid #f1f5f9;">
-                    <td style="padding:6px 8px;font-weight:700;color:#475569;">Block ${b}</td>
-                    <td style="padding:6px 8px;"><strong>${esc(it.name)}</strong><div style="font-size:10px;color:#64748b;">💡 ${esc(it.note || it.cue || '')}</div></td>
-                    <td style="padding:6px 8px;font-weight:700;color:#065f46;">${esc(it.primaryMuscles)}</td>
-                    <td style="padding:6px 8px;text-align:center;font-weight:800;">${it.sets} × ${it.reps} ${it.unit}</td>
-                    <td style="padding:6px 8px;text-align:center;">${it.restSec || 45}s</td>
-                  </tr>`).join('')).join('')}
-              </tbody>
-            </table>
-          </div>`).join('')}`;
+            <div style="font-size:12px;color:#475569;margin-top:2px;">Mục tiêu: <strong>${esc(goalsTxt)}</strong></div>
+          </div>
+          <div style="font-size:11px;color:#64748b;text-align:right;">
+            <div>Ngày xuất: ${new Date().toLocaleDateString('vi-VN')}</div>
+            <div>Mục tiêu tối thiểu: ${plan.minReps || 200} reps/buổi</div>
+          </div>
+        </div>
+        ${sessionsHtml}`;
       openModal('print-modal');
     }
 
     function copyZaloText() {
-      const s = plan.sessions[activeSessIdx];
+      const sess = plan.sessions[activeSessIdx];
+      if (!sess) return;
+      const ag = getAgeProfile(plan.age);
+      const goalsTxt = (plan.goals || []).map(g => ISSUE_LABELS[g] || g).join(', ') || 'Tổng quát';
       const lines = [
-        `🔥 GIÁO ÁN: ${plan.clientName.toUpperCase()} (${plan.age}t)`,
-        `📌 ${s.title}`,
-        `📊 Khối lượng: ${countSessEx(s)} bài (~${estMinutes(countSessEx(s))} phút) • Tổng: ${calcSessReps(s)} reps`,
+        `🔥 GIÁO ÁN TẬP LUYỆN — ${(plan.clientName || 'HỌC VIÊN').toUpperCase()}`,
+        `👤 ${plan.age} tuổi (${ag.label}) • ${LEVEL_META[plan.level]?.label || 'Trung cấp'}`,
+        `🎯 Mục tiêu: ${goalsTxt}`,
+        `📌 ${sess.title} (${countSessEx(sess)} bài • ${calcSessReps(sess)} reps)`,
         `━━━━━━━━━━━━━━━━━━`
       ];
-      [1,2,3,4,5].forEach(b => {
-        const arr = s.blocks[b] || []; if (!arr.length) return;
+      [1, 2, 3, 4, 5].forEach(b => {
+        const items = sess.blocks[b] || [];
+        if (!items.length) return;
         lines.push(`\n▸ ${BLOCK_META[b].title}`);
-        arr.forEach((it, i) => {
-          lines.push(`  ${i+1}. ${it.name} | ${it.sets}×${it.reps} ${it.unit} (Nghỉ ${it.restSec||45}s)`);
+        items.forEach((it, idx) => {
+          lines.push(`  ${idx + 1}. ${it.name} — ${it.sets}×${it.reps} ${it.unit || 'reps'} (Nghỉ ${it.restSec || 45}s)`);
           lines.push(`     • Cơ chính: ${it.primaryMuscles}`);
           if (it.note || it.cue) lines.push(`     • Lưu ý: ${it.note || it.cue}`);
         });
       });
       copyText(lines.join('\n'));
-      toast(`Đã copy Buổi ${activeSessIdx+1} gửi Zalo!`, '#059669');
+      toast(`Đã copy giáo án Buổi ${activeSessIdx + 1} để gửi Zalo!`, '#059669');
     }
 
-    // PWA Support
+    // ==================== 10. PWA INSTALL & SERVICE WORKER ====================
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
-      document.getElementById('native-install-box').classList.remove('hidden');
+      const box = document.getElementById('native-install-box');
+      if (box) box.classList.remove('hidden');
     });
-    function openInstallModal() { openModal('install-modal'); }
-    async function confirmNativeInstall() {
-      if (!deferredInstallPrompt) return;
-      deferredInstallPrompt.prompt();
-      await deferredInstallPrompt.userChoice;
-      deferredInstallPrompt = null;
-      document.getElementById('native-install-box').classList.add('hidden');
-      closeModal('install-modal');
-    }
-    function downloadManifestFile() {
-      const m = {
-        name: 'CoachPlan Pro v7 — Giáo Án Tập Luyện', short_name: 'CoachPlan',
-        start_url: './index.html', scope: './', display: 'standalone',
-        background_color: '#f8fafc', theme_color: '#059669',
-        icons: [{ src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='112' fill='%23059669'/><text x='256' y='325' font-size='240' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>CP</text></svg>", sizes: '512x512', type: 'image/svg+xml', purpose: 'any maskable' }]
-      };
-      dlFile(JSON.stringify(m, null, 2), 'manifest.json', 'application/json');
-    }
-    function downloadSwFile() {
-      const sw = "const C='cp-v7';const A=['./','./index.html','./manifest.json'];self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(A)));self.skipWaiting();});self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).catch(()=>caches.match('./index.html')))));";
-      dlFile(sw, 'sw.js', 'application/javascript');
+
+    function openInstallModal() {
+      const box = document.getElementById('native-install-box');
+      if (box) box.classList.toggle('hidden', !deferredInstallPrompt);
+      openModal('install-modal');
     }
 
-    // ==================== 11. UTILITIES & SAFE INIT ====================
-    function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-    function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
-    function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
-    function dlFile(content, filename, mime) {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([content], { type: mime }));
-      a.download = filename; a.click();
+    async function confirmNativeInstall() {
+      if (!deferredInstallPrompt) return;
+      try {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') toast('Đang cài CoachPlan Pro lên thiết bị!', '#059669');
+      } catch (e) {}
+      deferredInstallPrompt = null;
+      closeModal('install-modal');
     }
-    function copyText(txt) {
+
+    function downloadManifestFile() {
+      const manifest = {
+        name: 'CoachPlan Pro - Giáo Án Tập Luyện',
+        short_name: 'CoachPlan',
+        start_url: './index.html',
+        scope: './',
+        display: 'standalone',
+        background_color: '#f8fafc',
+        theme_color: '#059669',
+        icons: [{
+          src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23059669'/%3E%3Ctext x='256' y='325' font-size='240' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ECP%3C/text%3E%3C/svg%3E",
+          sizes: '512x512',
+          type: 'image/svg+xml',
+          purpose: 'any maskable'
+        }]
+      };
+      dlFile(JSON.stringify(manifest, null, 2), 'manifest.json', 'application/manifest+json');
+      toast('Đã tải manifest.json!', '#059669');
+    }
+
+    function downloadSwFile() {
+      const swCode = [
+        "const CACHE_NAME = 'coachplan-v9';",
+        "const ASSETS = ['./', './index.html', './manifest.json'];",
+        "self.addEventListener('install', (e) => {",
+        "  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)));",
+        "  self.skipWaiting();",
+        "});",
+        "self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });",
+        "self.addEventListener('fetch', (e) => {",
+        "  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request).catch(() => caches.match('./index.html'))));",
+        "});"
+      ].join('\n');
+      dlFile(swCode, 'sw.js', 'application/javascript');
+      toast('Đã tải sw.js!', '#059669');
+    }
+
+    // ==================== 11. UTILITIES & BOOTSTRAP ====================
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove('hidden');
+    }
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.add('hidden');
+    }
+    function esc(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+    function dlFile(content, filename, mime) {
+      const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    function copyText(text) {
       const ta = document.createElement('textarea');
-      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
       try { document.execCommand('copy'); } catch (e) {}
       document.body.removeChild(ta);
     }
     function toast(msg, bg = '#059669') {
-      const w = document.getElementById('toast-wrap');
+      const wrap = document.getElementById('toast-wrap');
+      if (!wrap) return;
       const el = document.createElement('div');
-      el.className = 'toast'; el.style.background = bg; el.textContent = msg;
-      w.appendChild(el);
-      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 3200);
+      el.className = 'toast';
+      el.style.background = bg;
+      el.textContent = msg;
+      wrap.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => el.remove(), 260);
+      }, 3000);
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
+    window.onload = function () {
       try {
         loadStorage();
         updateBadges();
         updateMediaStatusUI();
-        switchTab('builder');
+        renderBuilder();
         syncAllMediaSources(false);
-        if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+        if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
           navigator.serviceWorker.register('./sw.js').catch(() => {});
         }
       } catch (err) {
-        console.error('Init error:', err);
-        exercisesDB = buildDefaultDB();
-        applyFitFocusMatchesToAll(false);
-        plan = createPreset('minh15');
-        updateBadges();
-        switchTab('builder');
+        console.error('Boot error:', err);
+        toast('Có lỗi khi khởi động ứng dụng: ' + err.message, '#e11d48');
       }
-    });
+    };
   </script>
 </body>
 </html>
