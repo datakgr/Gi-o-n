@@ -1025,7 +1025,7 @@
   <div id="install-modal" class="modal-backdrop hidden">
     <div class="modal-box" style="max-width:460px;">
       <div class="modal-head">
-        <h3 style="font-size:15px;font-weight:800;">📲 Cài CoachPlan Pro v7 thành App ĐT</h3>
+        <h3 style="font-size:15px;font-weight:800;">📲 Cài CoachPlan Pro v9 thành App ĐT</h3>
         <button type="button" onclick="closeModal('install-modal')" style="font-size:18px;font-weight:700;color:var(--text-soft);">✕</button>
       </div>
       <div class="modal-body" style="font-size:12px;">
@@ -1471,8 +1471,142 @@
       } catch (e) {}
 
       if (!plan) plan = createPreset('minh15');
+      // Tự động quét và sửa triệt để dữ liệu cũ trong localStorage bị lỗi mã hóa tiếng Việt (mojibake)
+      sanitizeEncodingOnBoot();
       // Pre-populate instant FitFocus GIF links from curated aliases even before network fetch completes
       applyFitFocusMatchesToAll(false);
+    }
+
+    // ==================== AUTO-DETECT & REPAIR VIETNAMESE ENCODING (MOJIBAKE) ====================
+    const CP1252_REVERSE = {
+      0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85,
+      0x2020: 0x86, 0x2021: 0x87, 0x02C6: 0x88, 0x2030: 0x89, 0x0160: 0x8A,
+      0x2039: 0x8B, 0x0152: 0x8C, 0x017D: 0x8E, 0x2018: 0x91, 0x2019: 0x92,
+      0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97,
+      0x02DC: 0x98, 0x2122: 0x99, 0x0161: 0x9A, 0x203A: 0x9B, 0x0153: 0x9C,
+      0x017E: 0x9E, 0x0178: 0x9F
+    };
+
+    function hasMojibake(str) {
+      if (!str || typeof str !== 'string') return false;
+      return /á»|áº|Ã[\u0080-\u00BF\u20AC\u2018-\u2026]|Â[\u0080-\u00BF]|Ä[\u0080-\u00BF\u0152-\u0192\u2018-\u203A\u20AC]|Å[\u0080-\u00BF]|Æ[\u00A0-\u00BF]|â€[\u201C\u201D\u2022\u2122\u00A6\u2013\u2014]|ï¿½|\uFFFD/.test(str);
+    }
+
+    function fixMojibakeText(str) {
+      if (!hasMojibake(str)) return str;
+      try {
+        const bytes = [];
+        for (let i = 0; i < str.length; i++) {
+          const code = str.charCodeAt(i);
+          if (code <= 0xFF) bytes.push(code);
+          else if (CP1252_REVERSE[code] !== undefined) bytes.push(CP1252_REVERSE[code]);
+          else return str;
+        }
+        const decoded = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes));
+        return decoded && !hasMojibake(decoded) ? decoded : str;
+      } catch (e) {
+        return str;
+      }
+    }
+
+    function repairPlanEncoding(targetPlan, freshMap) {
+      if (!targetPlan || !Array.isArray(targetPlan.sessions)) return false;
+      let fixed = false;
+      if (hasMojibake(targetPlan.clientName)) {
+        targetPlan.clientName = fixMojibakeText(targetPlan.clientName);
+        fixed = true;
+      }
+      targetPlan.sessions.forEach((sess, idx) => {
+        if (hasMojibake(sess.title)) {
+          const ph = getPhaseInfo(idx, targetPlan.sessionCount || targetPlan.sessions.length, targetPlan.level, targetPlan.autoProgress);
+          sess.title = `Buổi ${idx + 1} — ${ph.label} • Xoay vòng ${sess.split || (idx % 2 === 0 ? 'A' : 'B')}`;
+          fixed = true;
+        }
+        [1, 2, 3, 4, 5].forEach(b => {
+          (sess.blocks[b] || []).forEach(it => {
+            const clean = freshMap[it.id];
+            if (clean && (hasMojibake(it.name) || hasMojibake(it.primaryMuscles) || hasMojibake(it.equipment) || hasMojibake(it.note) || hasMojibake(it.cue))) {
+              it.name = clean.name;
+              it.enName = clean.enName;
+              it.primaryMuscles = clean.primaryMuscles;
+              it.secondaryMuscles = clean.secondaryMuscles;
+              it.equipment = clean.equipment;
+              it.unit = clean.unit;
+              it.cue = clean.cue;
+              if (hasMojibake(it.note)) it.note = clean.cue;
+              fixed = true;
+            } else {
+              ['name', 'primaryMuscles', 'secondaryMuscles', 'equipment', 'unit', 'cue', 'note'].forEach(k => {
+                if (hasMojibake(it[k])) { it[k] = fixMojibakeText(it[k]); fixed = true; }
+              });
+            }
+          });
+        });
+      });
+      return fixed;
+    }
+
+    function sanitizeEncodingOnBoot() {
+      const freshBuiltIn = buildDefaultDB();
+      const freshMap = Object.fromEntries(freshBuiltIn.map(e => [e.id, e]));
+      let dbCorrupted = false;
+
+      const cleanedDB = exercisesDB.map(ex => {
+        const clean = freshMap[ex.id];
+        if (clean && (hasMojibake(ex.name) || hasMojibake(ex.primaryMuscles) || hasMojibake(ex.equipment) || hasMojibake(ex.cue))) {
+          dbCorrupted = true;
+          return {
+            ...clean,
+            gifUrl: ex.gifUrl || '',
+            fitfocusGif: ex.fitfocusGif || '',
+            fitfocusSlug: ex.fitfocusSlug || '',
+            fitfocusName: ex.fitfocusName || '',
+            ffManual: !!ex.ffManual,
+            fedbImages: ex.fedbImages || [],
+            fedbName: ex.fedbName || '',
+            fedbManual: !!ex.fedbManual
+          };
+        }
+        if (hasMojibake(ex.name) || hasMojibake(ex.primaryMuscles) || hasMojibake(ex.cue)) {
+          dbCorrupted = true;
+          return {
+            ...ex,
+            name: fixMojibakeText(ex.name),
+            primaryMuscles: fixMojibakeText(ex.primaryMuscles),
+            secondaryMuscles: fixMojibakeText(ex.secondaryMuscles),
+            equipment: fixMojibakeText(ex.equipment),
+            unit: fixMojibakeText(ex.unit),
+            cue: fixMojibakeText(ex.cue)
+          };
+        }
+        return ex;
+      });
+
+      if (dbCorrupted) {
+        exercisesDB = cleanedDB;
+        try {
+          localStorage.setItem(STORE.EX, JSON.stringify(exercisesDB));
+          localStorage.removeItem('cp_v8_ex');
+        } catch (e) {}
+      }
+
+      if (repairPlanEncoding(plan, freshMap)) {
+        try {
+          localStorage.setItem(STORE.DRAFT, JSON.stringify(plan));
+          localStorage.removeItem('cp_v8_draft');
+        } catch (e) {}
+      }
+
+      let cliFixed = false;
+      savedClients.forEach(c => {
+        if (repairPlanEncoding(c, freshMap)) cliFixed = true;
+      });
+      if (cliFixed) {
+        try {
+          localStorage.setItem(STORE.CLI, JSON.stringify(savedClients));
+          localStorage.removeItem('cp_v8_cli');
+        } catch (e) {}
+      }
     }
 
     // ==================== FITFOCUS 1,324+ GIF CATALOG AUTO-SYNC & AUTO-MATCH ====================
@@ -2518,7 +2652,7 @@
           saveExStorage(); renderDatabase(); toast('Đã nhập kho bài tập thành công!', '#059669');
         } catch { toast('Tệp không hợp lệ!', '#e11d48'); }
       };
-      r.readAsText(f); ev.target.value = '';
+      r.readAsText(f, 'UTF-8'); ev.target.value = '';
     }
 
     // ==================== 8. CLIENTS TAB (TAB 3) ====================
@@ -2746,7 +2880,7 @@
           }
         } catch { toast('Không đọc được dữ liệu giáo án từ tệp này!', '#e11d48'); }
       };
-      r.readAsText(f); ev.target.value = '';
+      r.readAsText(f, 'UTF-8'); ev.target.value = '';
     }
 
     // ==================== 10. PRINT PDF, ZALO & PWA ====================
@@ -2756,7 +2890,7 @@
       document.getElementById('print-sheet').innerHTML = `
         <div style="border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px;">
           <div>
-            <div style="font-size:11px;font-weight:800;color:#059669;text-transform:uppercase;">CoachPlan Pro v7 — Giáo Án Khoa Học 5 Block</div>
+            <div style="font-size:11px;font-weight:800;color:#059669;text-transform:uppercase;">CoachPlan Pro v9 — Giáo Án Khoa Học 5 Block</div>
             <h1 style="font-size:22px;font-weight:800;margin:4px 0;">${esc(plan.clientName)}</h1>
             <div style="font-size:12px;color:#475569;">Độ tuổi: <strong>${plan.age}t (${ag.label})</strong> • Cấp độ: <strong>${lv.label}</strong> • Lộ trình: <strong>${plan.sessionCount} buổi</strong></div>
           </div>
